@@ -1,6 +1,10 @@
 import sys
+import typing
+from collections import deque
 
-from PySide6.QtCore import Qt, QUrl, Slot
+from jeepney import DBusAddress, FileDescriptor, MatchRule, message_bus, new_method_call
+from jeepney.io.blocking import open_dbus_connection
+from PySide6.QtCore import QObject, QSocketNotifier, Qt, QUrl
 from PySide6.QtWebEngineCore import (
     QWebEngineNotification,
     QWebEnginePage,
@@ -13,7 +17,71 @@ from PySide6.QtWidgets import QApplication, QMainWindow
 
 CHROMIUM_VERSION = qWebEngineChromiumVersion()
 USER_AGENT = f"Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{CHROMIUM_VERSION} Safari/537.36"
-URL = QUrl("https://web.whatsapp.com/")
+URL = QUrl("https://www.bennish.net/web-notifications.html")
+# URL = QUrl("https://web.whatsapp.com/")
+
+
+class Notifications:
+    def __init__(self, parent: QObject):
+        self.notifications = DBusAddress(
+            "/org/freedesktop/Notifications",
+            bus_name="org.freedesktop.Notifications",
+            interface="org.freedesktop.Notifications",
+        )
+
+        self.connection = open_dbus_connection(bus="SESSION")
+        self.mr = MatchRule(
+            interface="org.freedesktop.Notifications",
+            path="/org/freedesktop/Notifications",
+            type="signal",
+        )
+
+        self.dq = deque(maxlen=5)
+        self.filter = self.connection.filter(rule=self.mr, queue=self.dq)
+        self._subs_to_signal()
+
+        self.socket_notifier = QSocketNotifier(
+            self.connection.sock.fileno(),
+            QSocketNotifier.Type.Read,
+            parent=parent,
+        )
+
+        self.socket_notifier.activated.connect(self.receive_action)
+
+    def send(self, title: str, msg: str) -> None:
+        msg = new_method_call(
+            self.notifications,
+            "Notify",
+            "susssasa{sv}i",
+            (
+                "jeepney_test",  # App name
+                0,  # Not replacing any previous notification
+                "",  # Icon
+                title,  # Summary
+                msg,
+                [],
+                {},  # Actions, hints
+                -1,  # expire_timeout (-1 = default)
+            ),
+        )
+
+        # Send the message and wait for the reply
+        reply = self.connection.send_and_get_reply(msg)
+        print("Notification ID:", reply.body[0])
+
+    def _subs_to_signal(self):
+        msg = message_bus.AddMatch(self.mr)
+        reply = self.connection.send_and_get_reply(msg)
+        print(reply)
+
+    def receive_action(self):
+        while True:
+            try:
+                msg = self.connection.recv_until_filtered(self.dq, timeout=0)
+            except TimeoutError:
+                break
+
+            return msg
 
 
 class WhatsAppPage(QWebEnginePage):
@@ -22,9 +90,12 @@ class WhatsAppPage(QWebEnginePage):
         self.initial_setup()
         self.permissionRequested.connect(self.accept_permission)
         self.profile().setNotificationPresenter(self.receive_notifications)
+        self.notification = Notifications(self)
+
+        # self.notification.socket_notifier.activated.connect(lambda x: print(x))
 
     def receive_notifications(self, n: QWebEngineNotification):
-        print(n.title(), n.message(), n.icon())
+        self.notification.send(title=n.title(), msg=n.message())
 
     def initial_setup(self) -> None:
         # Initial config when loading the page (set url, useragent and enable notifications)
