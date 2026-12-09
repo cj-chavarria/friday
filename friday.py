@@ -1,7 +1,8 @@
 import sys
 
-from jeepney import DBusAddress, new_method_call
-from jeepney.io.blocking import open_dbus_connection
+from jeepney import DBusAddress, MatchRule, message_bus, new_method_call
+from jeepney.io.blocking import DBusConnection, open_dbus_connection
+from jeepney.low_level import HeaderFields
 from PySide6.QtCore import QSocketNotifier, Qt, QUrl
 from PySide6.QtWebEngineCore import (
     QWebEngineNotification,
@@ -43,27 +44,23 @@ class Notifications:
             "Notify",
             "susssasa{sv}i",
             (
-                "friday",  # App name
-                0,  # Not replacing any previous notification
-                "",  # Icon
-                n.title(),  # Summary
+                "friday",
+                0,
+                "",
+                n.title(),
                 n.message(),
                 ["default", "click-action"],
-                {},  # Actions, hints
-                -1,  # expire_timeout (-1 = default)
+                {},
+                -1,
             ),
         )
-        while True:
-            try:
-                reply = self.connection.send_and_get_reply(msg, timeout=0)
-                print(reply)
-            except TimeoutError:
-                break
 
-        id = reply.body[0]
-        self.actives[id] = n
-        n.show()
-        print(id, "show")
+        self.connection.send_message(msg)
+        # print("send", reply)
+
+        # id = reply.body[0]
+        # self.actives[id] = n
+        # n.show()
 
     def process_actions(self):
         actions = self.receive_actions()
@@ -72,12 +69,13 @@ class Notifications:
             id, action_key = action
             match action_key:
                 case "default":
-                    print(id, action, "clicked")
                     self.actives[id].click()
+                    del self.actives[id]
+                    break
                 case 2:
-                    print(id, action, "dismiss")
                     self.actives[id].close()
                     del self.actives[id]
+                    break
 
     def receive_actions(self):
         print("receive action triggered")
@@ -85,6 +83,9 @@ class Notifications:
         while True:
             try:
                 msg = self.connection.receive(timeout=0)
+                print(msg)
+                print(msg.header.fields)
+                print(msg.header.fields.get(HeaderFields.member))
                 actions.append(msg.body)
             except TimeoutError:
                 break
@@ -115,7 +116,7 @@ class Window(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setFixedSize(800, 600)
-        self.setWindowFlags(Qt.WindowType.FramelessWindowHint)
+        # self.setWindowFlags(Qt.WindowType.FramelessWindowHint)
 
         view = QWebEngineView()
         profile = QWebEngineProfile("friday_profile")
